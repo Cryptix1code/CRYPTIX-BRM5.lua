@@ -1,1364 +1,818 @@
--- ═══════════════════════════════════════════════════════════════════
--- CRYPTIX BRM5 ESP v5.0
--- V6 Tactical Interface Design + Working ESP
--- RightShift = toggle · RIGHTCTRL = force rescan
--- ═══════════════════════════════════════════════════════════════════
+--[[
+    CRYPTIX v1.0.0 - universal Roblox script (executor environment)
+    Toggle menu: RightShift   |   Aim: hold right mouse button
+    Optional executor APIs: Drawing, mousemoverel, gethui (every one has a fallback or a clear gate)
+]]
+
+if getgenv and getgenv().CRYPTIX_UNLOAD then
+    pcall(getgenv().CRYPTIX_UNLOAD)
+end
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
+local UIS = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local CoreGui = game:GetService("CoreGui")
+local VirtualUser = game:GetService("VirtualUser")
+local Workspace = game:GetService("Workspace")
+
+local LP = Players.LocalPlayer
+local HAS_DRAWING = typeof(Drawing) == "table" or typeof(Drawing) == "userdata"
+local HAS_MOUSEMOVE = typeof(mousemoverel) == "function"
+
+local S = {
+    Aim = { Enabled = false, Part = "Head", FOV = 150, Smooth = 4, TeamCheck = true, WallCheck = true, ShowFOV = true, IgnoreFF = true, NPC = false },
+    ESP = { Enabled = false, Box = true, Name = true, Info = true, Tracer = false, Health = true, TeamCheck = true, MaxDist = 1500, NPC = false, Chams = false, ChamsAlpha = 80, NPCMaleOnly = false,
+        Skeleton = false, BoxStyle = 1, FillBox = false, HeadDot = false, Tool = false, TracerFrom = 1, PlayerColor = 1, NPCColor = 5 },
+    Move = { Speed = false, SpeedValue = 40, Jump = false, JumpValue = 80, InfJump = false, Noclip = false, Fly = false, FlySpeed = 60 },
+    Misc = { Fullbright = false, FOVChange = false, FOVValue = 90, AntiAFK = true },
+}
+
+-- Settings persistence: matchmaking teleports to a new place and kills the script, so settings are saved to disk.
 local HttpService = game:GetService("HttpService")
-local LocalPlayer = Players.LocalPlayer
-local Camera = workspace.CurrentCamera
+local CONFIG_FILE = "CRYPTIX_config.json"
+local SCRIPT_URL = nil -- set to a raw URL that hosts this file to re-run automatically after every teleport
 
--- ─────────────────────────────────────────────────────────────────
--- ENV GUARD + CAPABILITIES
--- ─────────────────────────────────────────────────────────────────
-local _genv = (type(getgenv) == "function") and getgenv() or _G
-if _genv.CRYPTIX_BRM5_V5 then
-    warn("[CRYPTIX BRM5 v5] already loaded")
-    return
-end
-_genv.CRYPTIX_BRM5_V5 = true
-
-local HAS_DRAWING = false
-pcall(function()
-    if type(Drawing) == "table" and Drawing.new then HAS_DRAWING = true end
-end)
-
-local HAS_FILE = type(writefile) == "function" and type(readfile) == "function"
-
-local playerGui = LocalPlayer:WaitForChild("PlayerGui")
-for _, n in ipairs({"CRYPTIX_BRM5_V5"}) do
-    local old = playerGui:FindFirstChild(n)
-    if old then pcall(function() old:Destroy() end) end
-end
-
--- ─────────────────────────────────────────────────────────────────
--- CONFIG
--- ─────────────────────────────────────────────────────────────────
-local Config = {
-    ESPEnabled = true,
-    ESPShowNPCs = true,
-    ESPShowPlayers = true,
-    ESPMaxDistance = 1500,
-
-    ESPBox = true,
-    ESPBoxStyle = "Corners", -- "Corners" | "Full"
-    ESPBoxThickness = 2,
-    ESPBoxFill = true,
-
-    ESPSkeleton = true,
-    ESPSkeletonThickness = 1.5,
-
-    ESPHealth = true,
-    ESPHealthSegments = true,
-    ESPHealthWidth = 4,
-
-    ESPName = true,
-    ESPNameSize = 13,
-    ESPDistance = true,
-    ESPDistanceSize = 11,
-
-    ESPTracer = false,
-    ESPTracerOrigin = "Bottom",
-    ESPTracerThickness = 1.5,
-
-    ESPHighlight = true,
-    ESPHighlightOutline = 0.8,
-    ESPHideDead = true,
-
-    ESPNPCColor = Color3.fromRGB(255, 170, 0),
-    ESPPlayerColor = Color3.fromRGB(255, 50, 50),
-    ESPColor = Color3.fromRGB(0, 210, 255),
-    ESPHealthColor = Color3.fromRGB(40, 220, 145),
-    ESPTracerColor = Color3.fromRGB(0, 210, 255),
-}
-
--- ─────────────────────────────────────────────────────────────────
--- COLOR PALETTE (V6 exact)
--- ─────────────────────────────────────────────────────────────────
-local C = {
-    bg      = Color3.fromRGB(7, 11, 19),
-    panel   = Color3.fromRGB(12, 19, 30),
-    panel2  = Color3.fromRGB(16, 25, 39),
-    panel3  = Color3.fromRGB(20, 32, 48),
-    cyan    = Color3.fromRGB(0, 210, 255),
-    cyan2   = Color3.fromRGB(0, 135, 190),
-    white   = Color3.fromRGB(235, 244, 250),
-    muted   = Color3.fromRGB(115, 137, 155),
-    green   = Color3.fromRGB(40, 220, 145),
-    red     = Color3.fromRGB(255, 80, 95),
-    line    = Color3.fromRGB(34, 55, 75),
-}
-
--- ─────────────────────────────────────────────────────────────────
--- CONFIG MANAGER
--- ─────────────────────────────────────────────────────────────────
-local CFG_FOLDER = "CRYPTIX_BRM5_Configs"
-
-local function hasFileApi()
-    return type(isfile) == "function" and type(writefile) == "function"
-        and type(readfile) == "function" and type(isfolder) == "function"
-        and type(makefolder) == "function"
-end
-
-local function ensureFolder()
-    if not hasFileApi() then return end
-    pcall(function()
-        if not isfolder(CFG_FOLDER) then makefolder(CFG_FOLDER) end
-    end)
-end
-
-local function serializeValue(v)
-    local t = typeof(v)
-    if t == "Color3" then return { __type = "Color3", hex = v:ToHex() } end
-    return v
-end
-
-local function deserializeValue(v)
-    if type(v) ~= "table" then return v end
-    if v.__type == "Color3" then
-        local ok, c = pcall(function() return Color3.fromHex(v.hex) end)
-        return ok and c or Color3.new(1, 1, 1)
-    end
-    return v
-end
-
-local function saveConfig(name)
-    if not name or name == "" or not hasFileApi() then return false end
-    ensureFolder()
-    local data = {}
-    for k, v in pairs(Config) do data[k] = serializeValue(v) end
-    local ok, json = pcall(function() return HttpService:JSONEncode(data) end)
-    if not ok then return false end
-    return pcall(function() writefile(CFG_FOLDER .. "/" .. name .. ".json", json) end)
-end
-
-local function loadConfig(name)
-    if not name or name == "" or not hasFileApi() then return false end
-    local path = CFG_FOLDER .. "/" .. name .. ".json"
-    if not isfile(path) then return false end
-    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
-    if not ok or type(data) ~= "table" then return false end
-    for k, v in pairs(data) do
-        if Config[k] ~= nil then Config[k] = deserializeValue(v) end
-    end
-    return true
-end
-
-local function listConfigs()
-    local names = {}
-    if not hasFileApi() then return names end
-    ensureFolder()
-    pcall(function()
-        if isfolder(CFG_FOLDER) then
-            for _, path in ipairs(listfiles(CFG_FOLDER)) do
-                local filename = path:match("([^\\/]+)$")
-                if filename and filename:sub(-5) == ".json" then
-                    table.insert(names, filename:sub(1, -6))
-                end
-            end
-        end
-    end)
-    table.sort(names)
-    return names
-end
-
--- ─────────────────────────────────────────────────────────────────
--- ESP STORAGE
--- ─────────────────────────────────────────────────────────────────
-local ESPObjects = {}
-local scanCache = {}
-local lastScan = 0
-
-local function makeDrawing(class, props)
-    if not HAS_DRAWING then return nil end
-    local ok, d = pcall(function() return Drawing.new(class) end)
-    if not ok or not d then return nil end
-    if props then
-        for k, v in pairs(props) do pcall(function() d[k] = v end) end
-    end
-    return d
-end
-
-local function removeDrawing(d)
-    if d then pcall(function() d:Remove() end) end
-end
-
-local function createESP(model)
-    local o = {}
-
-    o.Corners = {}
-    for _ = 1, 8 do
-        table.insert(o.Corners, makeDrawing("Line", {
-            Visible = false, Thickness = Config.ESPBoxThickness + 0.5,
-            Color = Config.ESPColor, Transparency = 0,
-        }))
-    end
-
-    o.BoxFill = makeDrawing("Square", {
-        Visible = false, Filled = true, Thickness = 0,
-        Color = Config.ESPColor, Transparency = 0.88,
-    })
-    o.BoxBorder = makeDrawing("Square", {
-        Visible = false, Filled = false,
-        Thickness = Config.ESPBoxThickness, Color = Config.ESPColor,
-    })
-
-    o.Name = makeDrawing("Text", {
-        Visible = false, Size = Config.ESPNameSize, Center = true,
-        Outline = true, OutlineColor = Color3.new(0, 0, 0),
-    })
-    o.NameBg = makeDrawing("Square", {
-        Visible = false, Filled = true, Thickness = 0,
-        Color = Color3.new(0, 0, 0), Transparency = 0.5,
-    })
-
-    o.Distance = makeDrawing("Text", {
-        Visible = false, Size = Config.ESPDistanceSize, Center = true,
-        Outline = true, OutlineColor = Color3.new(0, 0, 0),
-    })
-
-    o.HealthBg = makeDrawing("Square", {
-        Visible = false, Filled = true, Thickness = 0,
-        Color = Color3.new(0, 0, 0), Transparency = 0.35,
-    })
-    o.HealthFill = makeDrawing("Square", {
-        Visible = false, Filled = true, Thickness = 0,
-        Color = Config.ESPHealthColor,
-    })
-    o.HealthSegs = {}
-    for _ = 1, 3 do
-        table.insert(o.HealthSegs, makeDrawing("Square", {
-            Visible = false, Filled = true, Thickness = 0,
-            Color = Color3.new(0, 0, 0), Transparency = 0.2,
-        }))
-    end
-
-    o.Tracer = makeDrawing("Line", {
-        Visible = false, Thickness = Config.ESPTracerThickness,
-        Color = Config.ESPTracerColor,
-    })
-
-    -- Skeleton from joints
-    local joints = {}
-    for _, d in ipairs(model:GetDescendants()) do
-        if d:IsA("Motor6D") or d:IsA("Weld") then
-            local p0, p1 = d.Part0, d.Part1
-            if p0 and p1 and p0:IsA("BasePart") and p1:IsA("BasePart") then
-                table.insert(joints, { p0, p1 })
-            end
-        end
-    end
-    o.Skeleton = {}
-    for _ = 1, #joints do
-        table.insert(o.Skeleton, makeDrawing("Line", {
-            Visible = false, Thickness = Config.ESPSkeletonThickness,
-            Color = Config.ESPColor,
-        }))
-    end
-    o.Joints = joints
-
-    return o
-end
-
-local function hideESP(o)
-    if not o then return end
-    if o.Corners then for _, l in ipairs(o.Corners) do if l then l.Visible = false end end end
-    if o.BoxFill then o.BoxFill.Visible = false end
-    if o.BoxBorder then o.BoxBorder.Visible = false end
-    if o.Name then o.Name.Visible = false end
-    if o.NameBg then o.NameBg.Visible = false end
-    if o.Distance then o.Distance.Visible = false end
-    if o.HealthBg then o.HealthBg.Visible = false end
-    if o.HealthFill then o.HealthFill.Visible = false end
-    if o.HealthSegs then for _, s in ipairs(o.HealthSegs) do if s then s.Visible = false end end end
-    if o.Tracer then o.Tracer.Visible = false end
-    if o.Skeleton then for _, l in ipairs(o.Skeleton) do if l then l.Visible = false end end end
-end
-
-local function destroyESP(model)
-    local o = ESPObjects[model]
-    if not o then return end
-    if o.Corners then for _, l in ipairs(o.Corners) do removeDrawing(l) end end
-    removeDrawing(o.BoxFill)
-    removeDrawing(o.BoxBorder)
-    removeDrawing(o.Name)
-    removeDrawing(o.NameBg)
-    removeDrawing(o.Distance)
-    removeDrawing(o.HealthBg)
-    removeDrawing(o.HealthFill)
-    if o.HealthSegs then for _, s in ipairs(o.HealthSegs) do removeDrawing(s) end end
-    removeDrawing(o.Tracer)
-    if o.Skeleton then for _, l in ipairs(o.Skeleton) do removeDrawing(l) end end
-    if o.Highlight then pcall(function() o.Highlight:Destroy() end) end
-    ESPObjects[model] = nil
-end
-
-local function destroyAllESP()
-    for model in pairs(ESPObjects) do destroyESP(model) end
-end
-
--- ─────────────────────────────────────────────────────────────────
--- ESP UPDATE
--- ─────────────────────────────────────────────────────────────────
-local function getColorForModel(model)
-    -- Best effort: try to detect if this is another player's character
-    local p = Players:GetPlayerFromCharacter(model)
-    if p and p ~= LocalPlayer then
-        return Config.ESPPlayerColor
-    end
-    -- fallback: check if model name matches any player name
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and (plr.Name == model.Name or plr.DisplayName == model.Name) then
-            return Config.ESPPlayerColor
-        end
-    end
-    return Config.ESPNPCColor
-end
-
-local function updateESPDrawings(desc, o, root, head, color, dist, hum)
-    local headPos = head.Position + Vector3.new(0, 1.0, 0)
-    local feetPos = root.Position - Vector3.new(0, 2.8, 0)
-    local headScreen, headOn = Camera:WorldToViewportPoint(headPos)
-    local feetScreen, feetOn = Camera:WorldToViewportPoint(feetPos)
-
-    if not (headOn and feetOn) then hideESP(o); return end
-
-    local height = math.abs(feetScreen.Y - headScreen.Y)
-    if height < 6 then hideESP(o); return end
-
-    local width = height * 0.55
-    local x = headScreen.X - width / 2
-    local y = headScreen.Y
-
-    -- Box corners
-    if Config.ESPBox then
-        if Config.ESPBoxStyle == "Corners" then
-            if o.BoxBorder then o.BoxBorder.Visible = false end
-            local segW = math.min(width * 0.30, 16)
-            local segH = math.min(height * 0.20, 16)
-            local TL, TR = Vector2.new(x, y), Vector2.new(x + width, y)
-            local BL, BR = Vector2.new(x, y + height), Vector2.new(x + width, y + height)
-            local c = o.Corners
-            local function seg(line, from, to)
-                if line then
-                    line.Visible = true
-                    line.From = from
-                    line.To = to
-                    line.Color = color
-                    line.Thickness = Config.ESPBoxThickness + 0.5
-                end
-            end
-            seg(c[1], TL, TL + Vector2.new(segW, 0))
-            seg(c[2], TL, TL + Vector2.new(0, segH))
-            seg(c[3], TR, TR - Vector2.new(segW, 0))
-            seg(c[4], TR, TR + Vector2.new(0, segH))
-            seg(c[5], BL, BL + Vector2.new(segW, 0))
-            seg(c[6], BL, BL - Vector2.new(0, segH))
-            seg(c[7], BR, BR - Vector2.new(segW, 0))
-            seg(c[8], BR, BR - Vector2.new(0, segH))
-        else
-            for _, l in ipairs(o.Corners) do if l then l.Visible = false end end
-            if o.BoxBorder then
-                o.BoxBorder.Visible = true
-                o.BoxBorder.Position = Vector2.new(x, y)
-                o.BoxBorder.Size = Vector2.new(width, height)
-                o.BoxBorder.Color = color
-                o.BoxBorder.Thickness = Config.ESPBoxThickness
-            end
-        end
-    else
-        for _, l in ipairs(o.Corners) do if l then l.Visible = false end end
-        if o.BoxBorder then o.BoxBorder.Visible = false end
-    end
-
-    -- Box fill
-    if Config.ESPBoxFill and o.BoxFill then
-        o.BoxFill.Visible = true
-        o.BoxFill.Position = Vector2.new(x, y)
-        o.BoxFill.Size = Vector2.new(width, height)
-        o.BoxFill.Color = color
-        o.BoxFill.Transparency = 0.88
-    elseif o.BoxFill then
-        o.BoxFill.Visible = false
-    end
-
-    -- Name
-    if Config.ESPName and o.Name then
-        o.Name.Visible = true
-        o.Name.Text = desc.Name
-        o.Name.Size = Config.ESPNameSize
-        o.Name.Color = color
-        o.Name.Position = Vector2.new(x + width / 2, y - Config.ESPNameSize - 8)
-        if o.NameBg then
-            local tw = math.max(28, #desc.Name * (Config.ESPNameSize * 0.62))
-            o.NameBg.Visible = true
-            o.NameBg.Size = Vector2.new(tw + 6, Config.ESPNameSize + 4)
-            o.NameBg.Position = Vector2.new(
-                x + width / 2 - (tw + 6) / 2,
-                y - Config.ESPNameSize - 10
-            )
-        end
-    else
-        if o.Name then o.Name.Visible = false end
-        if o.NameBg then o.NameBg.Visible = false end
-    end
-
-    -- Distance
-    if Config.ESPDistance and o.Distance then
-        o.Distance.Visible = true
-        o.Distance.Text = string.format("%dm", math.floor(dist))
-        o.Distance.Size = Config.ESPDistanceSize
-        o.Distance.Color = color
-        o.Distance.Position = Vector2.new(x + width / 2, y + height + 4)
-    elseif o.Distance then
-        o.Distance.Visible = false
-    end
-
-    -- Health
-    if Config.ESPHealth and o.HealthBg and o.HealthFill then
-        local hp = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-        local barW = Config.ESPHealthWidth
-        local barX = x - barW - 4
-        local barY = y
-        local barH = height
-        o.HealthBg.Visible = true
-        o.HealthBg.Position = Vector2.new(barX, barY)
-        o.HealthBg.Size = Vector2.new(barW, barH)
-        o.HealthFill.Visible = true
-        o.HealthFill.Position = Vector2.new(barX, barY + barH * (1 - hp))
-        o.HealthFill.Size = Vector2.new(barW, barH * hp)
-        o.HealthFill.Color = Config.ESPHealthColor
-        if Config.ESPHealthSegments then
-            for i, seg in ipairs(o.HealthSegs) do
-                if seg then
-                    seg.Visible = true
-                    seg.Position = Vector2.new(barX, barY + barH * (i / 4))
-                    seg.Size = Vector2.new(barW, 1)
-                end
-            end
-        else
-            for _, seg in ipairs(o.HealthSegs) do if seg then seg.Visible = false end end
-        end
-    else
-        if o.HealthBg then o.HealthBg.Visible = false end
-        if o.HealthFill then o.HealthFill.Visible = false end
-        for _, seg in ipairs(o.HealthSegs) do if seg then seg.Visible = false end end
-    end
-
-    -- Tracer
-    if Config.ESPTracer and o.Tracer then
-        local origin
-        if Config.ESPTracerOrigin == "Bottom" then
-            origin = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y)
-        else
-            origin = Vector2.new(Camera.ViewportSize.X / 2, 0)
-        end
-        o.Tracer.Visible = true
-        o.Tracer.From = origin
-        o.Tracer.To = Vector2.new(headScreen.X, headScreen.Y)
-        o.Tracer.Color = Config.ESPTracerColor
-        o.Tracer.Thickness = Config.ESPTracerThickness
-    elseif o.Tracer then
-        o.Tracer.Visible = false
-    end
-
-    -- Skeleton
-    if Config.ESPSkeleton and #o.Skeleton > 0 then
-        local idx = 1
-        for _, joint in ipairs(o.Joints) do
-            local p0, p1 = joint[1], joint[2]
-            if p0 and p1 and p0.Parent and p1.Parent then
-                local s0, on0 = Camera:WorldToViewportPoint(p0.Position)
-                local s1, on1 = Camera:WorldToViewportPoint(p1.Position)
-                if on0 and on1 and o.Skeleton[idx] then
-                    local line = o.Skeleton[idx]
-                    line.Visible = true
-                    line.From = Vector2.new(s0.X, s0.Y)
-                    line.To = Vector2.new(s1.X, s1.Y)
-                    line.Color = color
-                    line.Thickness = Config.ESPSkeletonThickness
-                    idx = idx + 1
-                end
-            end
-        end
-        for i = idx, #o.Skeleton do
-            if o.Skeleton[i] then o.Skeleton[i].Visible = false end
-        end
-    else
-        for _, l in ipairs(o.Skeleton) do if l then l.Visible = false end end
-    end
-
-    -- Highlight fallback
-    if Config.ESPHighlight then
-        if not o.Highlight or not o.Highlight.Parent then
-            local hl = Instance.new("Highlight")
-            hl.Parent = desc
-            hl.Adornee = desc
-            hl.Enabled = true
-            hl.OutlineTransparency = Config.ESPHighlightOutline
-            hl.FillTransparency = 1
-            hl.OutlineColor = color
-            o.Highlight = hl
-        else
-            o.Highlight.OutlineColor = color
-            o.Highlight.OutlineTransparency = Config.ESPHighlightOutline
-        end
-    elseif o.Highlight then
-        pcall(function() o.Highlight:Destroy() end)
-        o.Highlight = nil
+local function saveConfig()
+    if typeof(writefile) == "function" then
+        pcall(function() writefile(CONFIG_FILE, HttpService:JSONEncode(S)) end)
     end
 end
 
-local function updateESP(dt)
-    if not Config.ESPEnabled then
-        destroyAllESP()
-        return
-    end
-
-    -- Refresh scan cache every 0.8s
-    if tick() - lastScan > 0.8 then
-        lastScan = tick()
-        scanCache = {}
-        for _, desc in ipairs(workspace:GetDescendants()) do
-            if desc:IsA("Model") and (desc.Name == "Male" or desc.Name == "Female") then
-                if desc:FindFirstChild("Humanoid") and desc:FindFirstChild("Head") then
-                    table.insert(scanCache, desc)
-                end
-            end
-        end
-    end
-
-    local myPos = Camera.CFrame.Position
-    local aliveModels = {}
-
-    for _, desc in ipairs(scanCache) do
-        if desc.Parent then
-            local hum = desc:FindFirstChild("Humanoid")
-            if hum then
-                local skip = false
-                if Config.ESPHideDead and hum.Health <= 0 then skip = true end
-                if not skip then
-                    local root = desc:FindFirstChild("HumanoidRootPart")
-                        or desc:FindFirstChild("Torso")
-                        or desc:FindFirstChild("UpperTorso")
-                        or desc:FindFirstChild("Head")
-                    local head = desc:FindFirstChild("Head")
-                    if root and head then
-                        local dist = (root.Position - myPos).Magnitude
-                        if dist <= Config.ESPMaxDistance then
-                            -- Check if this is the local player
-                            local isLocal = Players:GetPlayerFromCharacter(desc) == LocalPlayer
-                            if not isLocal then
-                                -- NPC/player filter
-                                local isOtherPlayer = false
-                                local p = Players:GetPlayerFromCharacter(desc)
-                                if p and p ~= LocalPlayer then
-                                    isOtherPlayer = true
-                                else
-                                    -- fallback check
-                                    for _, plr in ipairs(Players:GetPlayers()) do
-                                        if plr ~= LocalPlayer and (plr.Name == desc.Name or plr.DisplayName == desc.Name) then
-                                            isOtherPlayer = true
-                                            break
-                                        end
-                                    end
-                                end
-
-                                local show = (isOtherPlayer and Config.ESPShowPlayers) or (not isOtherPlayer and Config.ESPShowNPCs)
-                                if show then
-                                    aliveModels[desc] = true
-                                    local o = ESPObjects[desc]
-                                    if not o then
-                                        o = createESP(desc)
-                                        ESPObjects[desc] = o
-                                    end
-                                    local color = isOtherPlayer and Config.ESPPlayerColor or Config.ESPNPCColor
-                                    updateESPDrawings(desc, o, root, head, color, dist, hum)
-                                end
-                            end
-                        end
+do
+    if typeof(readfile) == "function" and typeof(isfile) == "function" and isfile(CONFIG_FILE) then
+        local ok, saved = pcall(function() return HttpService:JSONDecode(readfile(CONFIG_FILE)) end)
+        if ok and type(saved) == "table" then
+            for group, values in pairs(saved) do
+                if type(S[group]) == "table" and type(values) == "table" then
+                    for k, v in pairs(values) do
+                        if S[group][k] ~= nil and type(S[group][k]) == type(v) then S[group][k] = v end
                     end
                 end
             end
         end
     end
+end
 
-    -- Cleanup stale
-    for model in pairs(ESPObjects) do
-        if not aliveModels[model] then
-            destroyESP(model)
+local Conns, Cleanup = {}, {}
+local function connect(sig, fn)
+    local c = sig:Connect(fn)
+    Conns[#Conns + 1] = c
+    return c
+end
+
+local function getChar(plr)
+    local ch = plr and plr.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+    if hum and hrp and hum.Health > 0 then return ch, hum, hrp end
+end
+
+-- Matchmaking games assign teams late or with custom systems, so check Team, then common attributes.
+-- Anything unknown counts as enemy, which also covers free-for-all modes and the lobby phase.
+local function teamOf(plr)
+    if plr.Team then return plr.Team end
+    local a = plr:GetAttribute("Team") or plr:GetAttribute("TeamName")
+    if a ~= nil then return a end
+    local ch = plr.Character
+    return ch and ch:GetAttribute("Team") or nil
+end
+
+local function isEnemy(plr)
+    if plr == LP then return false end
+    local mine, theirs = teamOf(LP), teamOf(plr)
+    if mine == nil or theirs == nil then return true end
+    return mine ~= theirs
+end
+
+--------------------------------------------------------------------------- GUI
+local THEME = {
+    BG = Color3.fromRGB(14, 14, 22), Panel = Color3.fromRGB(22, 22, 34), Item = Color3.fromRGB(30, 30, 46),
+    Accent = Color3.fromRGB(150, 90, 255), Accent2 = Color3.fromRGB(70, 200, 255), Text = Color3.fromRGB(235, 235, 245),
+    Dim = Color3.fromRGB(150, 150, 170),
+}
+
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+
+local function corner(o, r) new("UICorner", { CornerRadius = UDim.new(0, r or 6) }, o) end
+
+local gui = new("ScreenGui", { Name = "CRYPTIX", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999 })
+do
+    local ok = false
+    if typeof(gethui) == "function" then ok = pcall(function() gui.Parent = gethui() end) end
+    if not ok then ok = pcall(function() gui.Parent = CoreGui end) end
+    if not ok then gui.Parent = LP:WaitForChild("PlayerGui") end
+end
+Cleanup[#Cleanup + 1] = function() gui:Destroy() end
+
+local main = new("Frame", { Size = UDim2.fromOffset(540, 390), Position = UDim2.new(0.5, -270, 0.5, -195), BackgroundColor3 = THEME.BG, BorderSizePixel = 0 }, gui)
+corner(main, 10)
+new("UIStroke", { Color = THEME.Accent, Thickness = 1.2, Transparency = 0.3 }, main)
+
+local title = new("Frame", { Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.Panel, BorderSizePixel = 0 }, main)
+corner(title, 10)
+new("Frame", { Size = UDim2.new(1, 0, 0, 10), Position = UDim2.new(0, 0, 1, -10), BackgroundColor3 = THEME.Panel, BorderSizePixel = 0 }, title)
+local logo = new("TextLabel", { Size = UDim2.new(0, 200, 1, 0), Position = UDim2.fromOffset(14, 0), BackgroundTransparency = 1, Text = "CRYPTIX", Font = Enum.Font.GothamBlack, TextSize = 20, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = THEME.Accent }, title)
+new("UIGradient", { Color = ColorSequence.new(THEME.Accent, THEME.Accent2) }, logo)
+new("TextLabel", { Size = UDim2.new(0, 200, 1, 0), Position = UDim2.new(1, -214, 0, 0), BackgroundTransparency = 1, Text = "v1.0.0  |  RShift: hide", Font = Enum.Font.Gotham, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = THEME.Dim }, title)
+
+do -- dragging
+    local dragging, startPos, startInput
+    connect(title.InputBegan, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, startPos, startInput = true, main.Position, i.Position
         end
+    end)
+    connect(UIS.InputChanged, function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - startInput
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    connect(UIS.InputEnded, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+    end)
+end
+
+local tabBar = new("Frame", { Size = UDim2.new(0, 110, 1, -48), Position = UDim2.fromOffset(8, 44), BackgroundTransparency = 1 }, main)
+new("UIListLayout", { Padding = UDim.new(0, 6) }, tabBar)
+local content = new("Frame", { Size = UDim2.new(1, -134, 1, -52), Position = UDim2.fromOffset(124, 46), BackgroundTransparency = 1 }, main)
+
+local pages, tabButtons = {}, {}
+local function selectTab(name)
+    for n, p in pairs(pages) do p.Visible = (n == name) end
+    for n, b in pairs(tabButtons) do
+        b.BackgroundColor3 = (n == name) and THEME.Accent or THEME.Item
+        b.TextColor3 = (n == name) and Color3.new(1, 1, 1) or THEME.Dim
     end
 end
 
--- ─────────────────────────────────────────────────────────────────
--- GUI HELPERS (V6 style)
--- ─────────────────────────────────────────────────────────────────
-local function corner(obj, radius)
-    local x = Instance.new("UICorner")
-    x.CornerRadius = UDim.new(0, radius or 10)
-    x.Parent = obj
-    return x
-end
-
-local function stroke(obj, color, transparency, thickness)
-    local x = Instance.new("UIStroke")
-    x.Color = color or C.line
-    x.Transparency = transparency or 0
-    x.Thickness = thickness or 1
-    x.Parent = obj
-    return x
-end
-
-local function gradient(obj, a, b, rotation)
-    local g = Instance.new("UIGradient")
-    g.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, a),
-        ColorSequenceKeypoint.new(1, b),
-    })
-    g.Rotation = rotation or 0
-    g.Parent = obj
-    return g
-end
-
-local function label(parent, text, size, color, font)
-    local l = Instance.new("TextLabel")
-    l.BackgroundTransparency = 1
-    l.Text = text
-    l.TextSize = size or 14
-    l.TextColor3 = color or C.white
-    l.Font = font or Enum.Font.Gotham
-    l.TextXAlignment = Enum.TextXAlignment.Left
-    l.TextYAlignment = Enum.TextYAlignment.Center
-    l.Parent = parent
-    return l
-end
-
-local function frame(parent, size, pos, color)
-    local f = Instance.new("Frame")
-    f.Size = size
-    f.Position = pos
-    f.BackgroundColor3 = color or C.panel
-    f.BorderSizePixel = 0
-    f.Parent = parent
-    return f
-end
-
-local function button(parent, text, size, pos)
-    local b = Instance.new("TextButton")
-    b.Size = size
-    b.Position = pos
-    b.BackgroundColor3 = C.panel2
-    b.BorderSizePixel = 0
-    b.Text = text
-    b.TextColor3 = C.white
-    b.TextSize = 12
-    b.Font = Enum.Font.GothamSemibold
-    b.AutoButtonColor = false
-    b.Parent = parent
-    corner(b, 7)
-    stroke(b, C.line, 0.2, 1)
-
-    b.MouseEnter:Connect(function()
-        TweenService:Create(b, TweenInfo.new(0.15), {
-            BackgroundColor3 = C.panel3
-        }):Play()
-    end)
-
-    b.MouseLeave:Connect(function()
-        TweenService:Create(b, TweenInfo.new(0.15), {
-            BackgroundColor3 = C.panel2
-        }):Play()
-    end)
-
-    return b
-end
-
--- ─────────────────────────────────────────────────────────────────
--- BUILD MAIN WINDOW
--- ─────────────────────────────────────────────────────────────────
-local gui = Instance.new("ScreenGui")
-gui.Name = "CRYPTIX_BRM5_V5"
-gui.IgnoreGuiInset = true
-gui.ResetOnSpawn = false
-gui.DisplayOrder = 50
-gui.Parent = playerGui
-
-local main = frame(gui, UDim2.fromOffset(1050, 660), UDim2.new(0.5, -525, 0.5, -330), C.bg)
-main.Name = "MainWindow"
-corner(main, 15)
-stroke(main, C.cyan2, 0.25, 1.5)
-
--- Header
-local header = frame(main, UDim2.new(1, 0, 0, 65), UDim2.fromOffset(0, 0), C.panel)
-corner(header, 15)
-
-local logo = frame(header, UDim2.fromOffset(38, 38), UDim2.fromOffset(20, 13), C.cyan)
-corner(logo, 10)
-gradient(logo, C.cyan, C.cyan2, 45)
-
-local logoText = label(logo, "C", 25, C.bg, Enum.Font.GothamBlack)
-logoText.Size = UDim2.fromScale(1, 1)
-logoText.TextXAlignment = Enum.TextXAlignment.Center
-
-local title = label(header, "CRYPTIX", 21, C.white, Enum.Font.GothamBlack)
-title.Position = UDim2.fromOffset(70, 8)
-title.Size = UDim2.fromOffset(150, 25)
-
-local subtitle = label(header, "BRM5 ESP · TACTICAL INTERFACE", 9, C.muted, Enum.Font.GothamBold)
-subtitle.Position = UDim2.fromOffset(72, 33)
-subtitle.Size = UDim2.fromOffset(280, 16)
-
-local version = label(header, "V5.0", 10, C.cyan, Enum.Font.GothamBold)
-version.Position = UDim2.fromOffset(235, 15)
-version.Size = UDim2.fromOffset(45, 25)
-
-local onlineDot = frame(header, UDim2.fromOffset(7, 7), UDim2.new(1, -190, 0, 28), C.green)
-corner(onlineDot, 10)
-
-local online = label(header, HAS_DRAWING and "ESP READY" or "HIGHLIGHT MODE", 10, C.green, Enum.Font.GothamBold)
-online.Position = UDim2.new(1, -175, 0, 18)
-online.Size = UDim2.fromOffset(145, 25)
-
-local minimize = button(header, "—", UDim2.fromOffset(30, 30), UDim2.new(1, -78, 0, 17))
-local close = button(header, "×", UDim2.fromOffset(30, 30), UDim2.new(1, -40, 0, 17))
-
--- Sidebar
-local sidebar = frame(main, UDim2.fromOffset(205, 595), UDim2.fromOffset(0, 65), C.panel)
-
-local navTitle = label(sidebar, "NAVIGATION", 9, C.muted, Enum.Font.GothamBold)
-navTitle.Position = UDim2.fromOffset(20, 22)
-navTitle.Size = UDim2.fromOffset(150, 20)
-
-local navHolder = frame(sidebar, UDim2.new(1, -20, 0, 300), UDim2.fromOffset(10, 55), C.panel)
-navHolder.BackgroundTransparency = 1
-
-local navLayout = Instance.new("UIListLayout")
-navLayout.Padding = UDim.new(0, 7)
-navLayout.SortOrder = Enum.SortOrder.LayoutOrder
-navLayout.Parent = navHolder
-
-local navItems = {
-    {"▦", "Dashboard"},
-    {"◈", "Visuals"},
-    {"◉", "Colors"},
-    {"▤", "Ranges"},
-    {"❄", "Config"},
-    {"⚙", "Settings"},
-}
-
-local pages = {}
-local navButtons = {}
-local activePage = "Dashboard"
-
-local content = frame(main, UDim2.new(1, -205, 1, -65), UDim2.fromOffset(205, 65), C.bg)
-
-local function createPage(name)
-    local p = Instance.new("ScrollingFrame")
-    p.Name = name
-    p.Size = UDim2.new(1, 0, 1, 0)
-    p.BackgroundTransparency = 1
-    p.BorderSizePixel = 0
-    p.ScrollBarThickness = 3
-    p.ScrollBarImageColor3 = C.cyan
-    p.CanvasSize = UDim2.new(0, 0, 0, 0)
-    p.Visible = false
-    p.Parent = content
-
-    local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 14)
-    layout.SortOrder = Enum.SortOrder.LayoutOrder
-    layout.Parent = p
-
-    layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-        p.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 25)
-    end)
-
-    local pad = Instance.new("UIPadding")
-    pad.PaddingTop = UDim.new(0, 12)
-    pad.PaddingLeft = UDim.new(0, 10)
-    pad.PaddingRight = UDim.new(0, 10)
-    pad.Parent = p
-
-    pages[name] = p
+local function addTab(name)
+    local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = THEME.Item, Text = name, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = THEME.Dim, AutoButtonColor = false, BorderSizePixel = 0 }, tabBar)
+    corner(b, 6)
+    local p = new("ScrollingFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = THEME.Accent, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Visible = false }, content)
+    new("UIListLayout", { Padding = UDim.new(0, 6) }, p)
+    new("UIPadding", { PaddingRight = UDim.new(0, 6) }, p)
+    pages[name], tabButtons[name] = p, b
+    connect(b.MouseButton1Click, function() selectTab(name) end)
     return p
 end
 
-for _, item in ipairs(navItems) do
-    local b = button(navHolder, item[1] .. "     " .. item[2],
-        UDim2.new(1, 0, 0, 42), UDim2.new())
-
-    b.TextXAlignment = Enum.TextXAlignment.Left
-    b.TextSize = 12
-    b.LayoutOrder = #navButtons + 1
-
-    local pad = Instance.new("UIPadding")
-    pad.PaddingLeft = UDim.new(0, 14)
-    pad.Parent = b
-
-    navButtons[item[2]] = b
-    createPage(item[2])
+local function section(page, text)
+    new("TextLabel", { Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Text = text:upper(), Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = THEME.Accent2 }, page)
 end
 
--- Profile
-local profile = frame(sidebar, UDim2.new(1, -20, 0, 65), UDim2.new(0, 10, 1, -80), C.panel2)
-corner(profile, 9)
-stroke(profile, C.line, 0.3)
-
-local avatar = frame(profile, UDim2.fromOffset(37, 37), UDim2.fromOffset(10, 14), C.panel3)
-corner(avatar, 20)
-stroke(avatar, C.cyan2, 0.2)
-
-local avatarText = label(avatar, string.sub(LocalPlayer.DisplayName, 1, 1):upper(), 17, C.cyan, Enum.Font.GothamBold)
-avatarText.Size = UDim2.fromScale(1, 1)
-avatarText.TextXAlignment = Enum.TextXAlignment.Center
-
-local playerName = label(profile, LocalPlayer.DisplayName, 11, C.white, Enum.Font.GothamBold)
-playerName.Position = UDim2.fromOffset(55, 12)
-playerName.Size = UDim2.fromOffset(120, 20)
-
-local playerRole = label(profile, "LOCAL USER", 8, C.muted, Enum.Font.GothamBold)
-playerRole.Position = UDim2.fromOffset(55, 32)
-playerRole.Size = UDim2.fromOffset(120, 16)
-
--- ─────────────────────────────────────────────────────────────────
--- UI BUILDERS
--- ─────────────────────────────────────────────────────────────────
-local function section(parent, text)
-    local holder = frame(parent, UDim2.new(1, -30, 0, 28), UDim2.new(), C.bg)
-    holder.BackgroundTransparency = 1
-
-    local t = label(holder, text, 11, C.cyan, Enum.Font.GothamBold)
-    t.Size = UDim2.fromScale(1, 1)
-
-    return holder
-end
-
-local function card(parent, height, titleText, description)
-    local f = frame(parent, UDim2.new(1, -30, 0, height), UDim2.new(), C.panel)
-    corner(f, 11)
-    stroke(f, C.line, 0.25)
-
-    local t = label(f, titleText, 14, C.white, Enum.Font.GothamBold)
-    t.Position = UDim2.fromOffset(16, 12)
-    t.Size = UDim2.new(1, -32, 0, 22)
-
-    if description then
-        local d = label(f, description, 10, C.muted)
-        d.Position = UDim2.fromOffset(16, 35)
-        d.Size = UDim2.new(1, -32, 0, 20)
+local function toggle(page, text, tbl, key, onChange)
+    local f = new("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = THEME.Item, BorderSizePixel = 0 }, page)
+    corner(f)
+    new("TextLabel", { Size = UDim2.new(1, -60, 1, 0), Position = UDim2.fromOffset(10, 0), BackgroundTransparency = 1, Text = text, Font = Enum.Font.Gotham, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = THEME.Text }, f)
+    local box = new("TextButton", { Size = UDim2.fromOffset(38, 18), Position = UDim2.new(1, -48, 0.5, -9), Text = "", AutoButtonColor = false, BorderSizePixel = 0 }, f)
+    corner(box, 9)
+    local knob = new("Frame", { Size = UDim2.fromOffset(14, 14), BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1) }, box)
+    corner(knob, 7)
+    local function paint()
+        local on = tbl[key]
+        box.BackgroundColor3 = on and THEME.Accent or Color3.fromRGB(60, 60, 80)
+        knob.Position = on and UDim2.fromOffset(22, 2) or UDim2.fromOffset(2, 2)
     end
-
-    return f
+    paint()
+    connect(box.MouseButton1Click, function()
+        tbl[key] = not tbl[key]
+        paint()
+        if onChange then onChange(tbl[key]) end
+    end)
 end
 
-local function toggle(parent, text, description, configKey, callback)
-    local enabled = Config[configKey] and true or false
-
-    local row = frame(parent, UDim2.new(1, -30, 0, 57), UDim2.new(), C.panel2)
-    corner(row, 8)
-    stroke(row, C.line, 0.5)
-
-    local name = label(row, text, 11, C.white, Enum.Font.GothamSemibold)
-    name.Position = UDim2.fromOffset(13, 7)
-    name.Size = UDim2.new(1, -85, 0, 20)
-
-    local desc = label(row, description or "", 9, C.muted)
-    desc.Position = UDim2.fromOffset(13, 29)
-    desc.Size = UDim2.new(1, -85, 0, 17)
-
-    local track = frame(row, UDim2.fromOffset(38, 20), UDim2.new(1, -54, 0.5, -10), C.panel3)
-    corner(track, 20)
-
-    local knob = frame(track, UDim2.fromOffset(14, 14), UDim2.fromOffset(3, 3), C.muted)
-    corner(knob, 20)
-
-    local hit = button(row, "", UDim2.fromOffset(55, 40), UDim2.new(1, -63, 0.5, -20))
-    hit.BackgroundTransparency = 1
-    hit.Text = ""
-
-    local function update()
-        TweenService:Create(track, TweenInfo.new(0.16), {
-            BackgroundColor3 = enabled and C.cyan2 or C.panel3
-        }):Play()
-        TweenService:Create(knob, TweenInfo.new(0.16), {
-            Position = enabled and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3),
-            BackgroundColor3 = enabled and C.white or C.muted
-        }):Play()
+local function slider(page, text, tbl, key, min, max, step)
+    step = step or 1
+    local f = new("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = THEME.Item, BorderSizePixel = 0 }, page)
+    corner(f)
+    local lbl = new("TextLabel", { Size = UDim2.new(1, -20, 0, 20), Position = UDim2.fromOffset(10, 3), BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = THEME.Text }, f)
+    local track = new("Frame", { Size = UDim2.new(1, -20, 0, 6), Position = UDim2.fromOffset(10, 29), BackgroundColor3 = Color3.fromRGB(55, 55, 75), BorderSizePixel = 0 }, f)
+    corner(track, 3)
+    local fill = new("Frame", { BackgroundColor3 = THEME.Accent, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1) }, track)
+    corner(fill, 3)
+    local function set(v)
+        v = math.clamp(math.floor(v / step + 0.5) * step, min, max)
+        tbl[key] = v
+        fill.Size = UDim2.fromScale((v - min) / (max - min), 1)
+        lbl.Text = text .. ": " .. tostring(v)
     end
-
-    hit.Activated:Connect(function()
-        enabled = not enabled
-        Config[configKey] = enabled
-        update()
-        if callback then callback(enabled) end
+    set(tbl[key])
+    local dragging = false
+    local function fromInput(x) set(min + (max - min) * math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)) end
+    connect(track.InputBegan, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = true; fromInput(i.Position.X) end
     end)
-
-    update()
-    return row
+    connect(UIS.InputChanged, function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then fromInput(i.Position.X) end
+    end)
+    connect(UIS.InputEnded, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+    end)
 end
 
-local function slider(parent, text, minValue, maxValue, configKey, callback)
-    local initial = Config[configKey] or minValue
-    initial = math.clamp(initial, minValue, maxValue)
+local function button(page, text, fn)
+    local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = THEME.Accent, Text = text, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = true, BorderSizePixel = 0 }, page)
+    corner(b)
+    connect(b.MouseButton1Click, fn)
+end
 
-    local row = frame(parent, UDim2.new(1, -30, 0, 67), UDim2.new(), C.panel2)
-    corner(row, 8)
-    stroke(row, C.line, 0.5)
-
-    local name = label(row, text, 11, C.white, Enum.Font.GothamSemibold)
-    name.Position = UDim2.fromOffset(13, 7)
-    name.Size = UDim2.fromOffset(200, 20)
-
-    local valueText = label(row, tostring(math.floor(initial)), 10, C.cyan, Enum.Font.GothamBold)
-    valueText.Position = UDim2.new(1, -65, 0, 7)
-    valueText.Size = UDim2.fromOffset(50, 20)
-    valueText.TextXAlignment = Enum.TextXAlignment.Right
-
-    local bar = frame(row, UDim2.new(1, -26, 0, 5), UDim2.fromOffset(13, 46), C.panel3)
-    corner(bar, 5)
-
-    local ratio = (initial - minValue) / (maxValue - minValue)
-    local fill = frame(bar, UDim2.new(ratio, 0, 1, 0), UDim2.new(), C.cyan)
-    corner(fill, 5)
-
-    local dot = frame(bar, UDim2.fromOffset(13, 13), UDim2.new(ratio, -6, 0.5, -6), C.white)
-    corner(dot, 10)
-
-    local drag = false
-
-    local function setValue(x)
-        local amount = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
-        local value = math.floor(minValue + (maxValue - minValue) * amount)
-        fill.Size = UDim2.new(amount, 0, 1, 0)
-        dot.Position = UDim2.new(amount, -6, 0.5, -6)
-        valueText.Text = tostring(value)
-        Config[configKey] = value
-        if callback then callback(value) end
+local function cycle(page, text, tbl, key, names)
+    local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = THEME.Item, Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = THEME.Text, AutoButtonColor = true, BorderSizePixel = 0 }, page)
+    corner(b)
+    local function paint()
+        tbl[key] = math.clamp(tbl[key], 1, #names)
+        b.Text = text .. ": " .. names[tbl[key]]
     end
-
-    bar.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            drag = true
-            setValue(input.Position.X)
-        end
+    paint()
+    connect(b.MouseButton1Click, function()
+        tbl[key] = tbl[key] % #names + 1
+        paint()
     end)
-
-    UserInputService.InputChanged:Connect(function(input)
-        if drag and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            setValue(input.Position.X)
-        end
-    end)
-
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
-            drag = false
-        end
-    end)
-
-    return row
 end
 
-local function colorRow(parent, text, configKey)
-    local row = frame(parent, UDim2.new(1, -30, 0, 57), UDim2.new(), C.panel2)
-    corner(row, 8)
-    stroke(row, C.line, 0.5)
+local function note(page, text)
+    new("TextLabel", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, Text = text, Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = THEME.Dim }, page)
+end
 
-    local name = label(row, text, 11, C.white, Enum.Font.GothamSemibold)
-    name.Position = UDim2.fromOffset(13, 7)
-    name.Size = UDim2.new(1, -100, 0, 20)
+--------------------------------------------------------------------------- Drawing helpers
+local drawings = {}
+local function draw(kind, props)
+    local d = Drawing.new(kind)
+    for k, v in pairs(props) do d[k] = v end
+    drawings[#drawings + 1] = d
+    return d
+end
+Cleanup[#Cleanup + 1] = function()
+    for _, d in ipairs(drawings) do pcall(function() d:Remove() end) end
+    table.clear(drawings)
+end
 
-    local sub = label(row, "Click to cycle presets", 9, C.muted)
-    sub.Position = UDim2.fromOffset(13, 29)
-    sub.Size = UDim2.new(1, -100, 0, 17)
+--------------------------------------------------------------------------- ESP
+local PALETTE = {
+    { "Red", Color3.fromRGB(255, 70, 90) }, { "Cyan", Color3.fromRGB(70, 200, 255) }, { "Green", Color3.fromRGB(80, 255, 120) },
+    { "Purple", Color3.fromRGB(170, 110, 255) }, { "Orange", Color3.fromRGB(255, 160, 60) }, { "White", Color3.fromRGB(240, 240, 245) },
+}
+local PALETTE_NAMES = {}
+for i, c in ipairs(PALETTE) do PALETTE_NAMES[i] = c[1] end
 
-    local swatch = frame(row, UDim2.fromOffset(50, 26), UDim2.new(1, -64, 0.5, -13), Config[configKey])
-    corner(swatch, 6)
-    stroke(swatch, C.line, 0.4)
-
-    local hit = button(row, "", UDim2.new(1, 0, 1, 0), UDim2.new())
-    hit.BackgroundTransparency = 1
-    hit.Text = ""
-
-    local presets = {
-        Color3.fromRGB(0, 210, 255),      -- cyan
-        Color3.fromRGB(255, 170, 0),      -- orange
-        Color3.fromRGB(255, 50, 50),      -- red
-        Color3.fromRGB(40, 220, 145),     -- green
-        Color3.fromRGB(200, 100, 255),    -- purple
-        Color3.fromRGB(255, 100, 200),    -- pink
-        Color3.fromRGB(100, 255, 255),    -- aqua
-        Color3.fromRGB(255, 255, 255),    -- white
+-- Flat drawings plus two pooled line arrays (corner box, skeleton) that are created only when used.
+local FLAT = { "box", "fill", "name", "info", "tool", "tracer", "hpBg", "hp", "head" }
+local function newObjs()
+    return {
+        box = draw("Square", { Thickness = 1.5, Filled = false, Visible = false }),
+        fill = draw("Square", { Filled = true, Transparency = 0.15, Visible = false }),
+        name = draw("Text", { Size = 14, Center = true, Outline = true, Visible = false, Color = Color3.new(1, 1, 1) }),
+        info = draw("Text", { Size = 12, Center = true, Outline = true, Visible = false, Color = Color3.fromRGB(200, 200, 215) }),
+        tool = draw("Text", { Size = 12, Center = true, Outline = true, Visible = false, Color = THEME.Accent2 }),
+        tracer = draw("Line", { Thickness = 1, Visible = false }),
+        hpBg = draw("Line", { Thickness = 4, Visible = false, Color = Color3.new(0, 0, 0) }),
+        hp = draw("Line", { Thickness = 2, Visible = false, Color = Color3.fromRGB(60, 255, 90) }),
+        head = draw("Circle", { Thickness = 1.5, NumSides = 20, Filled = false, Visible = false }),
     }
-    local idx = 1
-    for i, c in ipairs(presets) do
-        if math.abs(c.R - Config[configKey].R) < 0.01
-            and math.abs(c.G - Config[configKey].G) < 0.01
-            and math.abs(c.B - Config[configKey].B) < 0.01 then
-            idx = i
-            break
+end
+local function eachDrawing(o, fn)
+    for _, k in ipairs(FLAT) do if o[k] then fn(o[k]) end end
+    for _, k in ipairs({ "bones", "corners" }) do
+        local arr = o[k]
+        if arr then for i = 1, #arr do fn(arr[i]) end end
+    end
+end
+local function hideESP(o) eachDrawing(o, function(d) d.Visible = false end) end
+local function freeObjs(o) eachDrawing(o, function(d) pcall(function() d:Remove() end) end) end
+local function ensure(o, key, n)
+    local arr = o[key]
+    if not arr then arr = {}; o[key] = arr end
+    while #arr < n do arr[#arr + 1] = draw("Line", { Thickness = 1.2, Visible = false }) end
+    return arr
+end
+local function hideArr(arr) if arr then for i = 1, #arr do arr[i].Visible = false end end end
+
+local esp = {}      -- [Player] = drawing set
+local npcEsp = {}   -- [Model] = drawing set, created lazily while NPC ESP is on
+local npcs, npcCount = {}, 0
+local MAX_NPC = 150 -- my cap, not a game value
+
+-- BRM5 clue from the user's script: enemy models are named "Male" and contain a Humanoid.
+local function npcAllowed(m)
+    return not S.ESP.NPCMaleOnly or m.Name == "Male"
+end
+
+-- Chams via Highlight. The Highlight lives under CRYPTIX's own gui and uses Adornee, so game models stay untouched.
+local hlStore = {}
+local function setHighlight(key, model, on, color)
+    local h = hlStore[key]
+    if on and model then
+        if not h or not h.Parent then
+            h = Instance.new("Highlight")
+            h.FillTransparency = 1
+            h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            h.Parent = gui
+            hlStore[key] = h
+        end
+        h.OutlineTransparency = S.ESP.ChamsAlpha / 100
+        if color then h.OutlineColor = color end
+        h.Adornee = model
+        h.Enabled = true
+    elseif h then
+        h.Enabled = false
+        h.Adornee = nil
+    end
+end
+local function dropHighlight(key)
+    local h = hlStore[key]
+    if h then h:Destroy(); hlStore[key] = nil end
+end
+Cleanup[#Cleanup + 1] = function() for k in pairs(hlStore) do dropHighlight(k) end end
+
+local function makeESP(plr)
+    if esp[plr] then return end
+    esp[plr] = HAS_DRAWING and newObjs() or {}
+end
+local function removeESP(plr)
+    local o = esp[plr]
+    if o then freeObjs(o); esp[plr] = nil end
+    dropHighlight(plr)
+end
+
+-- Non-player humanoid models (NPC enemies, bots).
+local function untrackNPC(m)
+    if not npcs[m] then return end
+    npcs[m] = nil
+    npcCount -= 1
+    dropHighlight(m)
+    local o = npcEsp[m]
+    if o then freeObjs(o); npcEsp[m] = nil end
+end
+local function trackNPC(m)
+    if not m or not m:IsA("Model") or npcs[m] or npcCount >= MAX_NPC then return end
+    if Players:GetPlayerFromCharacter(m) then return end
+    npcs[m] = true
+    npcCount += 1
+    m.AncestryChanged:Connect(function()
+        if not m:IsDescendantOf(Workspace) then untrackNPC(m) end
+    end)
+end
+local function modelParts(m)
+    local hum = m:FindFirstChildOfClass("Humanoid")
+    local hrp = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChild("Head")
+    if hum and hrp and hum.Health > 0 then return m, hum, hrp end
+end
+
+for _, p in ipairs(Players:GetPlayers()) do if p ~= LP then makeESP(p) end end
+connect(Players.PlayerAdded, function(p) if p ~= LP then makeESP(p) end end)
+connect(Players.PlayerRemoving, removeESP)
+connect(Workspace.DescendantAdded, function(d)
+    if d:IsA("Humanoid") then trackNPC(d.Parent) end
+end)
+task.spawn(function()
+    local n = 0
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("Humanoid") then trackNPC(d.Parent) end
+        n += 1
+        if n % 2000 == 0 then task.wait() end
+    end
+end)
+
+-- Rig bone pairs. A bone is drawn only when both parts exist, so unusual rigs degrade to fewer lines.
+local R15 = {
+    { "Head", "UpperTorso" }, { "UpperTorso", "LowerTorso" },
+    { "UpperTorso", "LeftUpperArm" }, { "LeftUpperArm", "LeftLowerArm" }, { "LeftLowerArm", "LeftHand" },
+    { "UpperTorso", "RightUpperArm" }, { "RightUpperArm", "RightLowerArm" }, { "RightLowerArm", "RightHand" },
+    { "LowerTorso", "LeftUpperLeg" }, { "LeftUpperLeg", "LeftLowerLeg" }, { "LeftLowerLeg", "LeftFoot" },
+    { "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
+}
+local R6 = { { "Head", "Torso" }, { "Torso", "Left Arm" }, { "Torso", "Right Arm" }, { "Torso", "Left Leg" }, { "Torso", "Right Leg" } }
+
+-- Screen rectangle from the model's real bounding box; fixed 4x6x2 box around the root part if that fails.
+-- The 60 stud limit is my sanity bound, not a game value.
+local function screenBox(ch, cam, hrp)
+    local ok, cf, size = pcall(ch.GetBoundingBox, ch)
+    if not ok or size.Magnitude > 60 then cf, size = hrp.CFrame, Vector3.new(4, 6, 2) end
+    local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+    for ix = -1, 1, 2 do
+        for iy = -1, 1, 2 do
+            for iz = -1, 1, 2 do
+                local pt = cam:WorldToViewportPoint((cf * CFrame.new(size.X / 2 * ix, size.Y / 2 * iy, size.Z / 2 * iz)).Position)
+                if pt.Z <= 0 then return nil end -- any corner behind the camera: skip this frame
+                if pt.X < minX then minX = pt.X end
+                if pt.X > maxX then maxX = pt.X end
+                if pt.Y < minY then minY = pt.Y end
+                if pt.Y > maxY then maxY = pt.Y end
+            end
+        end
+    end
+    return minX, minY, maxX, maxY
+end
+
+local function renderEntity(o, label, ch, hum, hrp, cam, vp, color)
+    local dist = (cam.CFrame.Position - hrp.Position).Magnitude
+    local x0, y0, x1, y1
+    if dist <= S.ESP.MaxDist then x0, y0, x1, y1 = screenBox(ch, cam, hrp) end
+    if not x0 or not (y1 - y0 > 2) then hideESP(o); return end
+    local w, h = x1 - x0, y1 - y0
+    local cx = (x0 + x1) / 2
+    local full = S.ESP.BoxStyle == 1
+
+    -- box (full or corners) and fill
+    o.box.Visible = S.ESP.Box and full
+    o.box.Position, o.box.Size, o.box.Color = Vector2.new(x0, y0), Vector2.new(w, h), color
+    o.fill.Visible = S.ESP.FillBox
+    o.fill.Position, o.fill.Size, o.fill.Color = Vector2.new(x0, y0), Vector2.new(w, h), color
+    if S.ESP.Box and not full then
+        local c = ensure(o, "corners", 8)
+        local cl = math.max(4, math.min(w, h) * 0.28)
+        local segs = {
+            { x0, y0, x0 + cl, y0 }, { x0, y0, x0, y0 + cl }, { x1, y0, x1 - cl, y0 }, { x1, y0, x1, y0 + cl },
+            { x0, y1, x0 + cl, y1 }, { x0, y1, x0, y1 - cl }, { x1, y1, x1 - cl, y1 }, { x1, y1, x1, y1 - cl },
+        }
+        for i = 1, 8 do
+            local sg = segs[i]
+            c[i].From, c[i].To, c[i].Color, c[i].Visible = Vector2.new(sg[1], sg[2]), Vector2.new(sg[3], sg[4]), color, true
+        end
+    else
+        hideArr(o.corners)
+    end
+
+    -- skeleton
+    if S.ESP.Skeleton then
+        local bones = ensure(o, "bones", #R15)
+        local rig = (ch:FindFirstChild("UpperTorso") and R15) or (ch:FindFirstChild("Torso") and R6) or nil
+        local used = 0
+        if rig then
+            for _, pair in ipairs(rig) do
+                local pa, pb = ch:FindFirstChild(pair[1]), ch:FindFirstChild(pair[2])
+                if pa and pb and pa:IsA("BasePart") and pb:IsA("BasePart") then
+                    local a = cam:WorldToViewportPoint(pa.Position)
+                    local b = cam:WorldToViewportPoint(pb.Position)
+                    if a.Z > 0 and b.Z > 0 then
+                        used += 1
+                        local l = bones[used]
+                        l.From, l.To, l.Color, l.Visible = Vector2.new(a.X, a.Y), Vector2.new(b.X, b.Y), color, true
+                    end
+                end
+            end
+        end
+        for i = used + 1, #bones do bones[i].Visible = false end
+    else
+        hideArr(o.bones)
+    end
+
+    -- head dot
+    local head = S.ESP.HeadDot and ch:FindFirstChild("Head")
+    if head and head:IsA("BasePart") then
+        local hp3 = cam:WorldToViewportPoint(head.Position)
+        o.head.Visible = hp3.Z > 0
+        o.head.Position, o.head.Radius, o.head.Color = Vector2.new(hp3.X, hp3.Y), math.clamp(h / 14, 2, 10), color
+    else
+        o.head.Visible = false
+    end
+
+    -- text
+    o.name.Visible = S.ESP.Name
+    o.name.Text = label
+    o.name.Position = Vector2.new(cx, y0 - 16)
+    o.info.Visible = S.ESP.Info
+    o.info.Text = string.format("%dm  |  %d HP", math.floor(dist), math.floor(hum.Health))
+    o.info.Position = Vector2.new(cx, y1 + 2)
+    local tool = S.ESP.Tool and ch:FindFirstChildOfClass("Tool")
+    o.tool.Visible = tool and true or false
+    if tool then
+        o.tool.Text = tool.Name
+        o.tool.Position = Vector2.new(cx, y1 + 15)
+    end
+
+    -- tracer
+    o.tracer.Visible = S.ESP.Tracer
+    o.tracer.Color = color
+    local fy = (S.ESP.TracerFrom == 1 and vp.Y) or (S.ESP.TracerFrom == 2 and vp.Y / 2) or 0
+    o.tracer.From, o.tracer.To = Vector2.new(vp.X / 2, fy), Vector2.new(cx, y1)
+
+    -- health bar
+    local frac = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+    o.hpBg.Visible, o.hp.Visible = S.ESP.Health, S.ESP.Health
+    o.hpBg.From, o.hpBg.To = Vector2.new(x0 - 5, y1), Vector2.new(x0 - 5, y0)
+    o.hp.From, o.hp.To = Vector2.new(x0 - 5, y1), Vector2.new(x0 - 5, y1 - h * frac)
+    o.hp.Color = Color3.fromRGB(255 * (1 - frac), 255 * frac, 60)
+end
+
+local function updateESP(cam)
+    local vp = cam.ViewportSize
+    local camPos = cam.CFrame.Position
+    local plrColor = PALETTE[S.ESP.PlayerColor] and PALETTE[S.ESP.PlayerColor][2] or PALETTE[1][2]
+    local npcColor = PALETTE[S.ESP.NPCColor] and PALETTE[S.ESP.NPCColor][2] or PALETTE[5][2]
+    local hlUsed = 0 -- Roblox renders at most 31 Highlights at once, so stay under that
+    local function cham(key, model, on, color)
+        if on and hlUsed < 30 then
+            hlUsed += 1
+            setHighlight(key, model, true, color)
+        else
+            setHighlight(key, model, false)
         end
     end
 
-    hit.Activated:Connect(function()
-        idx = (idx % #presets) + 1
-        local newColor = presets[idx]
-        Config[configKey] = newColor
-        swatch.BackgroundColor3 = newColor
-    end)
-
-    return row
-end
-
--- ─────────────────────────────────────────────────────────────────
--- DASHBOARD PAGE
--- ─────────────────────────────────────────────────────────────────
-local dash = pages.Dashboard
-
-local welcome = card(dash, 150, "BRM5 ESP", "BLACKHAWK RESCUE MISSION 5  /  TACTICAL ESP SYSTEM")
-welcome.BackgroundColor3 = C.panel2
-gradient(welcome, Color3.fromRGB(14, 35, 54), Color3.fromRGB(9, 17, 29), 0)
-
-frame(welcome, UDim2.new(1, -32, 0, 1), UDim2.fromOffset(16, 68), C.cyan2)
-local heroTitle = label(welcome, "SYSTEM READY", 24, C.white, Enum.Font.GothamBlack)
-heroTitle.Position = UDim2.fromOffset(18, 78)
-heroTitle.Size = UDim2.new(1, -36, 0, 34)
-
-local heroSub = label(welcome, "Toggle ESP elements on the Visuals page.", 10, C.muted)
-heroSub.Position = UDim2.fromOffset(19, 113)
-heroSub.Size = UDim2.new(1, -38, 0, 20)
-
-local status = card(dash, 125, "SYSTEM STATUS", "LOCAL INTERFACE INFORMATION")
-
-local statusRow = frame(status, UDim2.new(1, -30, 0, 65), UDim2.fromOffset(15, 53), C.panel2)
-corner(statusRow, 8)
-
-local statusLayout = Instance.new("UIListLayout")
-statusLayout.FillDirection = Enum.FillDirection.Horizontal
-statusLayout.Padding = UDim.new(0, 10)
-statusLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-statusLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-statusLayout.Parent = statusRow
-
-local function infoTile(titleText, value, accent)
-    local f = frame(statusRow, UDim2.new(0.32, -8, 1, -10), UDim2.new(), C.panel3)
-    corner(f, 9)
-    stroke(f, C.line, 0.4)
-
-    local t = label(f, titleText, 9, C.muted, Enum.Font.GothamBold)
-    t.Position = UDim2.fromOffset(12, 10)
-    t.Size = UDim2.new(1, -20, 0, 18)
-
-    local v = label(f, value, 17, accent or C.white, Enum.Font.GothamBlack)
-    v.Position = UDim2.fromOffset(12, 31)
-    v.Size = UDim2.new(1, -20, 0, 27)
-
-    return f, v
-end
-
-infoTile("INTERFACE", HAS_DRAWING and "FULL" or "HILITE", HAS_DRAWING and C.green or C.cyan)
-infoTile("MODE", Config.ESPEnabled and "ON" or "OFF", Config.ESPEnabled and C.green or C.red)
-local _, playersTileValue = infoTile("PLAYERS", #Players:GetPlayers() - 1, C.cyan)
-
--- Master toggles
-section(dash, "MASTER CONTROLS")
-toggle(dash, "Enable ESP", "Master switch — turns all ESP rendering on/off", "ESPEnabled", function(v)
-    if not v then destroyAllESP() end
-end)
-toggle(dash, "Show NPCs (Male / Female)", "BRM5 NPCs use these model names", "ESPShowNPCs")
-toggle(dash, "Show Players", "Other player characters", "ESPShowPlayers")
-toggle(dash, "Hide Dead (HP <= 0)", "Skip models with 0 health", "ESPHideDead")
-
--- ─────────────────────────────────────────────────────────────────
--- VISUALS PAGE
--- ─────────────────────────────────────────────────────────────────
-local visuals = pages.Visuals
-section(visuals, "ESP ELEMENTS")
-card(visuals, 65, "VISUAL COMPONENTS", "Toggle individual ESP features on/off.")
-
-toggle(visuals, "Box", "Corner brackets or full outline", "ESPBox")
-toggle(visuals, "Box Fill", "Semi-transparent fill inside the box", "ESPBoxFill")
-toggle(visuals, "Skeleton", "Bone structure from Motor6D/Weld joints", "ESPSkeleton")
-toggle(visuals, "Health Bar", "Vertical bar on the left side of the box", "ESPHealth")
-toggle(visuals, "Health Segments", "4 segment dividers on health bar", "ESPHealthSegments")
-toggle(visuals, "Name", "Model name above the box with backdrop", "ESPName")
-toggle(visuals, "Distance", "Meters below the box", "ESPDistance")
-toggle(visuals, "Tracer", "Line from screen edge to target", "ESPTracer")
-toggle(visuals, "Highlight (Fallback)", "Engine Highlight — works if no Drawing API", "ESPHighlight")
-
-section(visuals, "BOX STYLE")
-toggle(visuals, "Corners Mode", "On = corner brackets, Off = full outline", "ESPBoxStyle", function(v)
-    -- The toggle stores true/false but we need "Corners"/"Full"
-    Config.ESPBoxStyle = v and "Corners" or "Full"
-end)
-
-section(visuals, "TRACER ORIGIN")
-toggle(visuals, "Tracer from Bottom", "On = bottom center, Off = top center", "ESPTracerOrigin", function(v)
-    Config.ESPTracerOrigin = v and "Bottom" or "Top"
-end)
-
--- ─────────────────────────────────────────────────────────────────
--- COLORS PAGE
--- ─────────────────────────────────────────────────────────────────
-local colors = pages.Colors
-section(colors, "ENTITY COLORS")
-card(colors, 65, "COLOR CONFIGURATION", "Click any swatch to cycle through color presets.")
-
-colorRow(colors, "NPC Color", "ESPNPCColor")
-colorRow(colors, "Player Color", "ESPPlayerColor")
-colorRow(colors, "Health Color", "ESPHealthColor")
-colorRow(colors, "Tracer Color", "ESPTracerColor")
-colorRow(colors, "Default ESP Color", "ESPColor")
-
--- ─────────────────────────────────────────────────────────────────
--- RANGES PAGE
--- ─────────────────────────────────────────────────────────────────
-local ranges = pages.Ranges
-section(ranges, "VISIBILITY RANGE")
-card(ranges, 65, "DISTANCE SETTINGS", "How far away ESP still renders.")
-
-slider(ranges, "Max Distance (studs)", 100, 3000, "ESPMaxDistance")
-
-section(ranges, "THICKNESS")
-card(ranges, 65, "LINE THICKNESS", "Pixel thickness for ESP elements.")
-
-slider(ranges, "Box Thickness", 1, 5, "ESPBoxThickness")
-slider(ranges, "Skeleton Thickness", 1, 4, "ESPSkeletonThickness")
-slider(ranges, "Health Width", 2, 8, "ESPHealthWidth")
-slider(ranges, "Tracer Thickness", 1, 4, "ESPTracerThickness")
-slider(ranges, "Name Size", 8, 20, "ESPNameSize")
-slider(ranges, "Distance Size", 8, 16, "ESPDistanceSize")
-
--- ─────────────────────────────────────────────────────────────────
--- CONFIG PAGE
--- ─────────────────────────────────────────────────────────────────
-local config_tab = pages.Config
-section(config_tab, "CONFIG MANAGER")
-card(config_tab, 65, "LOAD & SAVE PRESETS", "All ESP settings saved to JSON in your executor workspace.")
-
-local cfg_scroll = Instance.new("ScrollingFrame")
-cfg_scroll.Size = UDim2.new(1, -30, 0, 150)
-cfg_scroll.BackgroundColor3 = C.bg
-cfg_scroll.BorderSizePixel = 0
-cfg_scroll.ScrollBarThickness = 3
-cfg_scroll.ScrollBarImageColor3 = C.cyan
-cfg_scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-cfg_scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-cfg_scroll.Parent = config_tab
-corner(cfg_scroll, 8)
-stroke(cfg_scroll, C.line, 0.4)
-
-local cfg_layout = Instance.new("UIListLayout")
-cfg_layout.Padding = UDim.new(0, 6)
-cfg_layout.Parent = cfg_scroll
-
-local cfg_pad = Instance.new("UIPadding")
-cfg_pad.PaddingTop = UDim.new(0, 6)
-cfg_pad.PaddingLeft = UDim.new(0, 6)
-cfg_pad.PaddingRight = UDim.new(0, 6)
-cfg_pad.Parent = cfg_scroll
-
-local cfg_rows = {}
-
-local function rebuild_config_list()
-    for _, r in ipairs(cfg_rows) do pcall(function() r:Destroy() end) end
-    cfg_rows = {}
-    local names = listConfigs()
-    if #names == 0 then
-        table.insert(names, "default")
+    for plr, o in pairs(esp) do
+        local ch, hum, hrp = getChar(plr)
+        local show = S.ESP.Enabled and ch and (not S.ESP.TeamCheck or isEnemy(plr))
+        if HAS_DRAWING then
+            if show then renderEntity(o, plr.DisplayName, ch, hum, hrp, cam, vp, plrColor) else hideESP(o) end
+        end
+        cham(plr, ch, show and S.ESP.Chams and (camPos - hrp.Position).Magnitude <= S.ESP.MaxDist, plrColor)
     end
-    for _, name in ipairs(names) do
-        local row = frame(cfg_scroll, UDim2.new(1, 0, 0, 30), UDim2.new(), C.panel2)
-        corner(row, 5)
 
-        local lbl = label(row, name, 11, C.white, Enum.Font.GothamSemibold)
-        lbl.Position = UDim2.fromOffset(10, 0)
-        lbl.Size = UDim2.new(1, -90, 1, 0)
-
-        local loadBtn = button(row, "LOAD", UDim2.fromOffset(60, 22), UDim2.new(1, -70, 0.5, -11))
-        loadBtn.TextSize = 9
-        loadBtn.Activated:Connect(function()
-            loadConfig(name)
-            rebuild_config_list()
-        end)
-
-        cfg_rows[#cfg_rows + 1] = row
+    for m in pairs(npcs) do
+        local o = npcEsp[m]
+        local ch, hum, hrp
+        if S.ESP.Enabled and S.ESP.NPC and npcAllowed(m) then
+            ch, hum, hrp = modelParts(m)
+            if HAS_DRAWING and not o then o = newObjs(); npcEsp[m] = o end
+        end
+        if o then
+            if ch then renderEntity(o, m.Name, ch, hum, hrp, cam, vp, npcColor) else hideESP(o) end
+        end
+        cham(m, ch, ch and S.ESP.Chams and (camPos - hrp.Position).Magnitude <= S.ESP.MaxDist, npcColor)
     end
 end
 
-local cfg_input = Instance.new("TextBox")
-cfg_input.Size = UDim2.new(1, -30, 0, 32)
-cfg_input.Position = UDim2.new(0, 0, 0, 0)
-cfg_input.BackgroundColor3 = C.bg
-cfg_input.BorderSizePixel = 0
-cfg_input.Text = ""
-cfg_input.PlaceholderText = "new config name..."
-cfg_input.PlaceholderColor3 = C.muted
-cfg_input.TextColor3 = C.white
-cfg_input.Font = Enum.Font.GothamMedium
-cfg_input.TextSize = 11
-cfg_input.ClearTextOnFocus = false
-cfg_input.Parent = config_tab
-corner(cfg_input, 6)
-stroke(cfg_input, C.line, 0.4)
+--------------------------------------------------------------------------- Aimbot
+local fovCircle = HAS_DRAWING and draw("Circle", { Thickness = 1.5, NumSides = 64, Filled = false, Visible = false, Color = THEME.Accent }) or nil
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
 
-local cfg_btn_holder = frame(config_tab, UDim2.new(1, -30, 0, 40), UDim2.new(), C.bg)
-cfg_btn_holder.BackgroundTransparency = 1
+local function visible(cam, part, ch)
+    rayParams.FilterDescendantsInstances = { LP.Character, cam }
+    local origin = cam.CFrame.Position
+    local hit = Workspace:Raycast(origin, part.Position - origin, rayParams)
+    return hit == nil or hit.Instance:IsDescendantOf(ch)
+end
 
-local saveBtn = button(cfg_btn_holder, "SAVE AS NEW", UDim2.new(0.5, -4, 1, 0), UDim2.new())
-saveBtn.Activated:Connect(function()
-    local name = (cfg_input.Text or ""):gsub("%s+", "")
-    if name == "" then return end
-    saveConfig(name)
-    rebuild_config_list()
-    cfg_input.Text = ""
-end)
-
-local overwriteBtn = button(cfg_btn_holder, "OVERWRITE DEFAULT", UDim2.new(0.5, -4, 1, 0), UDim2.new(0.5, 4, 0, 0))
-overwriteBtn.Activated:Connect(function()
-    saveConfig("default")
-    rebuild_config_list()
-end)
-
-rebuild_config_list()
-
--- ─────────────────────────────────────────────────────────────────
--- SETTINGS PAGE
--- ─────────────────────────────────────────────────────────────────
-local settings = pages.Settings
-section(settings, "INTERFACE INFO")
-card(settings, 65, "ABOUT", "CRYPTIX BRM5 ESP · v5.0")
-
-local info_holder = frame(settings, UDim2.new(1, -30, 0, 180), UDim2.new(), C.panel2)
-corner(info_holder, 9)
-stroke(info_holder, C.line, 0.4)
-
-local info_text = label(info_holder,
-    "Drawing API: " .. tostring(HAS_DRAWING) .. "\n" ..
-    "File API: " .. tostring(HAS_FILE) .. "\n" ..
-    "Place ID: " .. tostring(game.PlaceId) .. "\n" ..
-    "Config Folder: " .. CFG_FOLDER .. "\n\n" ..
-    "RightShift = toggle panel\n" ..
-    "RightCtrl = force rescan targets\n\n" ..
-    "If Drawing API = false, ESP uses Highlight fallback:\n" ..
-    "only colored outlines, no boxes or skeletons.",
-    11, C.muted, Enum.Font.Gotham)
-info_text.Position = UDim2.fromOffset(14, 12)
-info_text.Size = UDim2.new(1, -28, 1, -24)
-info_text.TextYAlignment = Enum.TextYAlignment.Top
-
-local resetCard = card(settings, 95, "RESET INTERFACE", "Close and reopen the panel.")
-local resetBtn = button(resetCard, "RESET UI", UDim2.fromOffset(110, 30), UDim2.new(1, -130, 0, 52))
-resetBtn.Activated:Connect(function()
-    for _, b in pairs(navButtons) do
-        b.BackgroundColor3 = C.panel2
-        b.TextColor3 = C.white
+local function getTarget(cam)
+    local mouse = UIS:GetMouseLocation()
+    local best, bestDist = nil, S.Aim.FOV
+    local function consider(ch)
+        if S.Aim.IgnoreFF and ch:FindFirstChildOfClass("ForceField") then return end
+        local part = ch:FindFirstChild(S.Aim.Part) or ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart
+        if not part then return end
+        local sp, on = cam:WorldToViewportPoint(part.Position)
+        if not on then return end
+        local d = (Vector2.new(sp.X, sp.Y) - mouse).Magnitude
+        if d < bestDist and (not S.Aim.WallCheck or visible(cam, part, ch)) then
+            best, bestDist = part, d
+        end
     end
-    activePage = "Dashboard"
-    for n, p in pairs(pages) do p.Visible = n == "Dashboard" end
-    navButtons.Dashboard.BackgroundColor3 = C.panel3
-    navButtons.Dashboard.TextColor3 = C.cyan
-end)
-
-local unloadCard = card(settings, 95, "UNLOAD", "Stop ESP and remove all drawings.")
-local unloadBtn = button(unloadCard, "UNLOAD", UDim2.fromOffset(110, 30), UDim2.new(1, -130, 0, 52))
-unloadBtn.TextColor3 = C.red
-unloadBtn.Activated:Connect(function()
-    if _genv.CRYPTIX_BRM5_V5_UNLOAD then
-        _genv.CRYPTIX_BRM5_V5_UNLOAD()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP and (not S.Aim.TeamCheck or isEnemy(plr)) then
+            local ch = getChar(plr)
+            if ch then consider(ch) end
+        end
     end
-end)
-
--- ─────────────────────────────────────────────────────────────────
--- NAVIGATION
--- ─────────────────────────────────────────────────────────────────
-local function showPage(name)
-    if not pages[name] then return end
-    activePage = name
-    for pageName, page in pairs(pages) do
-        page.Visible = pageName == name
+    if S.Aim.NPC then
+        for m in pairs(npcs) do
+            local ch = npcAllowed(m) and modelParts(m)
+            if ch then consider(ch) end
+        end
     end
-    for buttonName, b in pairs(navButtons) do
-        local selected = buttonName == name
-        b.BackgroundColor3 = selected and C.panel3 or C.panel2
-        b.TextColor3 = selected and C.cyan or C.white
+    return best
+end
+
+local function updateAim(cam)
+    if fovCircle then
+        fovCircle.Visible = S.Aim.Enabled and S.Aim.ShowFOV
+        fovCircle.Radius = S.Aim.FOV
+        fovCircle.Position = UIS:GetMouseLocation()
+    end
+    if not (S.Aim.Enabled and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) then return end
+    local part = getTarget(cam)
+    if not part then return end
+    local alpha = 1 / math.max(S.Aim.Smooth, 1)
+    if HAS_MOUSEMOVE then
+        local sp = cam:WorldToViewportPoint(part.Position)
+        local m = UIS:GetMouseLocation()
+        mousemoverel((sp.X - m.X) * alpha, (sp.Y - m.Y) * alpha)
+    else
+        cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, part.Position), alpha)
     end
 end
 
-for name, b in pairs(navButtons) do
-    b.Activated:Connect(function()
-        showPage(name)
+--------------------------------------------------------------------------- Movement
+local origin = { WalkSpeed = nil, JumpPower = nil, UseJumpPower = nil }
+local function updateMove(cam)
+    local ch, hum, hrp = getChar(LP)
+    if not ch then return end
+
+    if S.Move.Speed then
+        origin.WalkSpeed = origin.WalkSpeed or hum.WalkSpeed
+        hum.WalkSpeed = S.Move.SpeedValue
+    elseif origin.WalkSpeed then
+        hum.WalkSpeed, origin.WalkSpeed = origin.WalkSpeed, nil
+    end
+
+    if S.Move.Jump then
+        if origin.JumpPower == nil then origin.JumpPower, origin.UseJumpPower = hum.JumpPower, hum.UseJumpPower end
+        hum.UseJumpPower = true
+        hum.JumpPower = S.Move.JumpValue
+    elseif origin.JumpPower ~= nil then
+        hum.UseJumpPower, hum.JumpPower = origin.UseJumpPower, origin.JumpPower
+        origin.JumpPower, origin.UseJumpPower = nil, nil
+    end
+
+    if S.Move.Fly then
+        local dir = Vector3.zero
+        local cf = cam.CFrame
+        if UIS:IsKeyDown(Enum.KeyCode.W) then dir += cf.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.S) then dir -= cf.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.D) then dir += cf.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.A) then dir -= cf.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.yAxis end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then dir -= Vector3.yAxis end
+        hrp.AssemblyLinearVelocity = dir.Magnitude > 0 and dir.Unit * S.Move.FlySpeed or Vector3.zero
+    end
+end
+
+connect(RunService.Stepped, function()
+    if not S.Move.Noclip then return end
+    local ch = LP.Character
+    if not ch then return end
+    for _, p in ipairs(ch:GetDescendants()) do
+        if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
+    end
+end)
+
+connect(UIS.JumpRequest, function()
+    if not S.Move.InfJump then return end
+    local _, hum = getChar(LP)
+    if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+--------------------------------------------------------------------------- Misc
+local lightOrig
+local function setFullbright(on)
+    if on then
+        lightOrig = lightOrig or { Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd, Lighting.GlobalShadows, Lighting.Ambient }
+        Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd, Lighting.GlobalShadows = 2, 14, 1e6, false
+        Lighting.Ambient = Color3.fromRGB(190, 190, 190)
+    elseif lightOrig then
+        Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd, Lighting.GlobalShadows, Lighting.Ambient = table.unpack(lightOrig)
+        lightOrig = nil
+    end
+end
+Cleanup[#Cleanup + 1] = function() setFullbright(false) end
+
+local origFOV
+local function updateFOV(cam)
+    if S.Misc.FOVChange then
+        origFOV = origFOV or cam.FieldOfView
+        cam.FieldOfView = S.Misc.FOVValue
+    elseif origFOV then
+        cam.FieldOfView, origFOV = origFOV, nil
+    end
+end
+
+connect(LP.Idled, function()
+    if not S.Misc.AntiAFK then return end
+    VirtualUser:CaptureController()
+    VirtualUser:ClickButton2(Vector2.new())
+end)
+
+--------------------------------------------------------------------------- Main loop
+connect(RunService.RenderStepped, function()
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    pcall(updateESP, cam)
+    pcall(updateAim, cam)
+    pcall(updateFOV, cam)
+end)
+connect(RunService.Heartbeat, function()
+    local cam = Workspace.CurrentCamera
+    if cam then pcall(updateMove, cam) end
+end)
+
+--------------------------------------------------------------------------- Menu content
+local combat = addTab("Combat")
+section(combat, "Aimbot (hold right mouse)")
+toggle(combat, "Enabled", S.Aim, "Enabled")
+toggle(combat, "Team check", S.Aim, "TeamCheck")
+toggle(combat, "Wall check", S.Aim, "WallCheck")
+toggle(combat, "Ignore spawn protection", S.Aim, "IgnoreFF")
+toggle(combat, "Target NPCs (bots)", S.Aim, "NPC")
+toggle(combat, "Show FOV circle", S.Aim, "ShowFOV")
+slider(combat, "FOV radius", S.Aim, "FOV", 30, 600, 5)
+slider(combat, "Smoothness", S.Aim, "Smooth", 1, 20, 1)
+button(combat, "Target part: Head (click to cycle)", function() end)
+do
+    local parts = { "Head", "HumanoidRootPart", "UpperTorso", "Torso" }
+    local idx = table.find(parts, S.Aim.Part) or 1
+    S.Aim.Part = parts[idx]
+    local b = combat:GetChildren()[#combat:GetChildren()]
+    b.Text = "Target part: " .. S.Aim.Part .. " (click to cycle)"
+    for _, c in ipairs(Conns) do end
+    connect(b.MouseButton1Click, function()
+        idx = idx % #parts + 1
+        S.Aim.Part = parts[idx]
+        b.Text = "Target part: " .. S.Aim.Part .. " (click to cycle)"
     end)
 end
+note(combat, HAS_MOUSEMOVE and "Input: mousemoverel detected." or "Input: mousemoverel missing, using camera lerp fallback.")
 
-showPage("Dashboard")
+local visuals = addTab("Visuals")
+section(visuals, "Player ESP")
+if not HAS_DRAWING then note(visuals, "Drawing API not found: boxes, text, tracers and FOV circle are off. Chams still work.") end
+toggle(visuals, "Enabled", S.ESP, "Enabled")
+toggle(visuals, "Team check", S.ESP, "TeamCheck")
+toggle(visuals, "Show NPCs (bots)", S.ESP, "NPC")
+toggle(visuals, "BRM5 filter: only models named Male", S.ESP, "NPCMaleOnly")
+toggle(visuals, "Chams (Highlight outline)", S.ESP, "Chams")
+slider(visuals, "Chams outline transparency %", S.ESP, "ChamsAlpha", 0, 100, 5)
+toggle(visuals, "Boxes", S.ESP, "Box")
+cycle(visuals, "Box style", S.ESP, "BoxStyle", { "Full", "Corners" })
+toggle(visuals, "Fill box", S.ESP, "FillBox")
+toggle(visuals, "Skeleton", S.ESP, "Skeleton")
+toggle(visuals, "Head dot", S.ESP, "HeadDot")
+toggle(visuals, "Held tool name", S.ESP, "Tool")
+toggle(visuals, "Names", S.ESP, "Name")
+toggle(visuals, "Distance + health text", S.ESP, "Info")
+toggle(visuals, "Health bar", S.ESP, "Health")
+toggle(visuals, "Tracers", S.ESP, "Tracer")
+cycle(visuals, "Tracer origin", S.ESP, "TracerFrom", { "Bottom", "Center", "Top" })
+cycle(visuals, "Player color", S.ESP, "PlayerColor", PALETTE_NAMES)
+cycle(visuals, "NPC color", S.ESP, "NPCColor", PALETTE_NAMES)
+slider(visuals, "Max distance", S.ESP, "MaxDist", 100, 5000, 50)
 
--- ─────────────────────────────────────────────────────────────────
--- WINDOW CONTROLS
--- ─────────────────────────────────────────────────────────────────
-local visible = true
+local movement = addTab("Movement")
+section(movement, "Character")
+toggle(movement, "Speed", S.Move, "Speed")
+slider(movement, "Walk speed", S.Move, "SpeedValue", 16, 200, 1)
+toggle(movement, "Jump power", S.Move, "Jump")
+slider(movement, "Jump value", S.Move, "JumpValue", 50, 300, 5)
+toggle(movement, "Infinite jump", S.Move, "InfJump")
+toggle(movement, "Noclip", S.Move, "Noclip")
+toggle(movement, "Fly (WASD, Space, Shift)", S.Move, "Fly")
+slider(movement, "Fly speed", S.Move, "FlySpeed", 10, 250, 5)
 
-local function setVisible(value)
-    visible = value
-    main.Visible = value
+local misc = addTab("Misc")
+section(misc, "World")
+toggle(misc, "Fullbright", S.Misc, "Fullbright", setFullbright)
+toggle(misc, "Custom FOV", S.Misc, "FOVChange")
+slider(misc, "FOV", S.Misc, "FOVValue", 40, 120, 1)
+toggle(misc, "Anti-AFK", S.Misc, "AntiAFK")
+section(misc, "Executor")
+do
+    local lines = {
+        "Drawing: " .. (HAS_DRAWING and "yes" or "NO"),
+        "mousemoverel: " .. (HAS_MOUSEMOVE and "yes" or "NO"),
+        "gethui: " .. (typeof(gethui) == "function" and "yes" or "NO"),
+        "writefile/readfile: " .. ((typeof(writefile) == "function" and typeof(readfile) == "function") and "yes" or "NO"),
+        "queue_on_teleport: " .. (typeof(queue_on_teleport) == "function" and "yes" or "NO"),
+    }
+    note(misc, table.concat(lines, "   |   "))
 end
+section(misc, "Script")
+note(misc, (typeof(writefile) == "function" and "Settings autosave to " .. CONFIG_FILE .. "." or "writefile missing: settings will not persist.")
+    .. (SCRIPT_URL and " Auto re-run on teleport: on." or " Auto re-run on teleport: off (SCRIPT_URL unset)."))
 
-minimize.Activated:Connect(function()
-    setVisible(false)
-end)
-
-close.Activated:Connect(function()
-    setVisible(false)
-end)
-
-UserInputService.InputBegan:Connect(function(input, processed)
-    if processed then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then
-        setVisible(not visible)
-    end
-    if input.KeyCode == Enum.KeyCode.RightControl then
-        lastScan = 0
+local alive = true
+task.spawn(function()
+    while alive do
+        task.wait(10)
+        if alive then saveConfig() end
     end
 end)
 
--- ─────────────────────────────────────────────────────────────────
--- MAIN LOOP
--- ─────────────────────────────────────────────────────────────────
-RunService.RenderStepped:Connect(function(dt)
-    if not _genv.CRYPTIX_BRM5_V5 then return end
-    pcall(updateESP, dt)
-    if playersTileValue then
-        playersTileValue.Text = tostring(#Players:GetPlayers() - 1)
+connect(LP.OnTeleport, function()
+    saveConfig()
+    if SCRIPT_URL and typeof(queue_on_teleport) == "function" then
+        queue_on_teleport(string.format('loadstring(game:HttpGet("%s"))()', SCRIPT_URL))
     end
 end)
 
--- ─────────────────────────────────────────────────────────────────
--- UNLOAD
--- ─────────────────────────────────────────────────────────────────
-_genv.CRYPTIX_BRM5_V5_UNLOAD = function()
-    _genv.CRYPTIX_BRM5_V5 = false
-    pcall(destroyAllESP)
-    pcall(function() gui:Destroy() end)
-    print("[CRYPTIX BRM5 v5.0] unloaded")
+local function unload()
+    alive = false
+    saveConfig()
+    for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
+    table.clear(Conns)
+    for plr in pairs(esp) do removeESP(plr) end
+    -- restore character values
+    local _, hum = getChar(LP)
+    if hum then
+        if origin.WalkSpeed then hum.WalkSpeed = origin.WalkSpeed end
+        if origin.JumpPower ~= nil then hum.UseJumpPower, hum.JumpPower = origin.UseJumpPower, origin.JumpPower end
+    end
+    local cam = Workspace.CurrentCamera
+    if cam and origFOV then cam.FieldOfView = origFOV end
+    for _, fn in ipairs(Cleanup) do pcall(fn) end
+    if getgenv then getgenv().CRYPTIX_UNLOAD = nil end
 end
+button(misc, "Unload CRYPTIX", unload)
+if getgenv then getgenv().CRYPTIX_UNLOAD = unload end
 
--- ─────────────────────────────────────────────────────────────────
--- OPENING ANIMATION
--- ─────────────────────────────────────────────────────────────────
-main.Size = UDim2.fromOffset(1020, 630)
-main.Position = UDim2.new(0.5, -510, 0.5, -315)
-main.BackgroundTransparency = 0.1
+connect(UIS.InputBegan, function(i, gp)
+    if not gp and i.KeyCode == Enum.KeyCode.RightShift then main.Visible = not main.Visible end
+end)
 
-TweenService:Create(main, TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-    Size = UDim2.fromOffset(1050, 660),
-    Position = UDim2.new(0.5, -525, 0.5, -330),
-    BackgroundTransparency = 0,
-}):Play()
-
-print("[CRYPTIX BRM5 v5.0] Tactical ESP Interface loaded — Drawing: " .. tostring(HAS_DRAWING))
+selectTab("Combat")
